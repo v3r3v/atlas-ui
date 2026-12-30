@@ -71,7 +71,7 @@ Numeric searches match exact order IDs. Text searches use substring matching. Ap
 
 The [Gantt schema](../server/gantt.sql) targets the synthetic database by name. For a private deployment, review the schema and adapt the database name before provisioning. Grant the app account SELECT, INSERT and UPDATE on AtlasGanttProjects, SELECT, INSERT, UPDATE and DELETE on AtlasGanttTasks and AtlasGanttViews, and SELECT and INSERT on AtlasGanttEvents. Use a separate principal for schema changes.
 
-Each team and region combination has a separate schedule. An editor or admin creates the schedule. Whole-project revisions protect concurrent saves. A conflict requires a refresh and reapplying the change. Gantt exports run in the browser after an API authorization and logging step. Everyone with read access already receives the full task data for their scope. See the [Gantt guide](gantt.md) for capacity and file limits.
+Each team and region has a portfolio of projects. Editors and admins can create projects. A project key identifies one schedule within that scope. Section loading is a performance option. Everyone in scope can still open the full project. Whole-project revisions protect concurrent saves, including simultaneous edits to different sections. On conflict, recover a draft or save a copy before refreshing and reapplying the change. Gantt exports run in the browser after an API authorization and logging step. Users can copy data they are authorized to read. See the [Gantt guide](gantt.md) for capacity and file limits.
 
 ## Network and verification
 

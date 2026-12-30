@@ -31,5 +31,17 @@ IF OBJECT_ID('dbo.AtlasGanttViews','U') IS NULL
  viewId int IDENTITY PRIMARY KEY,projectId int NOT NULL REFERENCES dbo.AtlasGanttProjects(projectId),
  owner nvarchar(120) NOT NULL, name nvarchar(60) NOT NULL, shared bit NOT NULL,
  layout nvarchar(max) NOT NULL CHECK(ISJSON(layout)=1),CONSTRAINT UQ_AtlasGanttView UNIQUE(projectId,owner,name));
+-- Existing projects keep their stable identity, revisions, audit log and views.
+IF COL_LENGTH('dbo.AtlasGanttProjects','projectKey') IS NULL
+BEGIN
+ ALTER TABLE dbo.AtlasGanttProjects ADD projectKey nvarchar(48) NOT NULL CONSTRAINT DF_AtlasProjectKey DEFAULT N'main', stats nvarchar(max) NULL;
+ ALTER TABLE dbo.AtlasGanttProjects DROP CONSTRAINT UQ_AtlasGanttProjects;
+ EXEC(N'ALTER TABLE dbo.AtlasGanttProjects ADD CONSTRAINT UQ_AtlasGanttProjects UNIQUE(team,region,projectKey)');
+END;
+IF COL_LENGTH('dbo.AtlasGanttTasks','sectionKey') IS NULL
+BEGIN
+ ALTER TABLE dbo.AtlasGanttTasks ADD sectionKey nvarchar(90) COLLATE Latin1_General_100_BIN2 NULL;
+ EXEC(N'CREATE INDEX IX_AtlasGanttSections ON dbo.AtlasGanttTasks(projectId,sectionKey,pos)');
+END;
 COMMIT;
 GO

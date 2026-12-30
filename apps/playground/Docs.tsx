@@ -136,7 +136,7 @@ export function Docs() {
         <h2>Use Atlas in a React app</h2>
         <p>
           Build the workspace packages and install the local archives in your app. Import each
-          component’s stylesheet once. Gantt also uses the core package.
+          component’s stylesheet once. Gantt uses Core and the shared editing module from Advanced Table. Install all three packages together.
         </p>
         <div className="doc-tabs">
           {(Object.keys(snippets) as (keyof typeof snippets)[]).map((key) => (

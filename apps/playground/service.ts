@@ -1,5 +1,6 @@
 import { postJSON } from '@v3r3v/core'
-import { httpSource, type Source } from '@v3r3v/advanced-table'
+import type { Source } from '@v3r3v/advanced-table'
+import { httpSource } from '@v3r3v/advanced-table/source'
 import type { Order } from './orders'
 type User = {
   name: string

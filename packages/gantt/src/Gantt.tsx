@@ -1,6 +1,9 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react'
 import {
   ChartGantt,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Scan,
   Search,
   SlidersHorizontal,
   Plus,
@@ -11,7 +14,6 @@ import {
   ChevronRight,
   Undo2,
   Redo2,
-  Download,
   ListChecks,
   Users,
   Maximize2,
@@ -27,15 +29,18 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 import { Timeline, Avatar, scales, titleMonth, short, type Actions } from './Timeline.js'
+import { Operations, type Operation } from './Operations.js'
 import { Panels, type Panel } from './Panels.js'
 import { calendarTools, today } from './dates.js'
-import { createScheduler, hierarchy } from './engine.js'
+import { taskIndex } from './navigation.js'
+import { createScheduler } from './engine.js'
 import type { GanttProps, Layout, Task, Project, Plan, Scale } from './types.js'
 
 export const defaults: Layout = {
   scale: 'Week',
-  columns: ['Owner', 'Progress'],
-  grid: 386,
+  columns: ['Owner'],
+  grid: 302,
+  timelineOnly: false,
   compact: false,
   critical: false,
   showLinks: true,
@@ -103,7 +108,9 @@ function usePlanner() {
     }
     const prev = last.current
     const id = ++seq.current
-    const patch =
+    // Send only the replacements and their positions when order and settings are stable.
+    let patch: Map<number, Task> | undefined
+    if (
       prev &&
       !results.current.size &&
       prev.tasks.length === p.tasks.length &&
@@ -111,10 +118,18 @@ function usePlanner() {
       prev.auto === p.auto &&
       prev.calendar === p.calendar &&
       prev.baselines === p.baselines &&
-      prev.markers === p.markers &&
-      p.tasks.every((t, i) => t.id === prev.tasks[i].id)
-        ? new Map(p.tasks.filter((t, i) => t !== prev.tasks[i]).map((t) => [t.id, t]))
-        : null
+      prev.markers === p.markers
+    ) {
+      patch = new Map()
+      for (let i = 0; i < p.tasks.length; i++) {
+        if (p.tasks[i] === prev.tasks[i]) continue
+        if (p.tasks[i].id !== prev.tasks[i].id) {
+          patch = undefined
+          break
+        }
+        patch.set(i, p.tasks[i])
+      }
+    }
     const plan = await new Promise<Plan>((ok, fail) => {
       results.current.set(id, { ok, fail })
       worker.current!.postMessage({ id, project: patch ? undefined : p, changes: patch })
@@ -128,6 +143,9 @@ export function Gantt({
   onChange,
   allowExport = true,
   workspace,
+  toolbar,
+  saving,
+  sectionMode,
   onReload,
   onExport,
   loadChildren,
@@ -152,6 +170,8 @@ export function Gantt({
       target: today(),
     }),
     [period, month] = useState(today())
+  const [span, setSpan] = useState('')
+  const [operation, operate] = useState<Operation>()
   const [loaded, seen] = useState(new Set<string>())
   const undo = useRef<Project[]>([]),
     redo = useRef<Project[]>([]),
@@ -191,8 +211,38 @@ export function Gantt({
   }, [project])
   function set(patch: Partial<Layout>) {
     const next = { ...v, ...patch }
+    if (
+      ((patch.search !== undefined && patch.search !== v.search) ||
+        (patch.filter && patch.filter !== v.filter)) &&
+      !patch.fold &&
+      !loadChildren
+    )
+      next.fold = []
     layout(next)
     onLayoutChange?.(next)
+  }
+  function fit() {
+    let start = Infinity,
+      end = -Infinity
+    for (const id of selected) {
+      const r = plan.rows.get(id)
+      if (r?.start !== undefined) {
+        start = Math.min(start, r.start)
+        end = Math.max(end, r.end!)
+      }
+    }
+    if (start === Infinity) {
+      start = plan.first
+      end = plan.last
+    }
+    const box = ref.current?.querySelector<HTMLElement>('.ag-scroll')
+    if (!box) return
+    const free = box.clientWidth - (box.querySelector('.ag-grid')?.clientWidth || 0)
+    const px = (free - 32) / (end - start + 3)
+    const scale: Scale =
+      px >= 52 ? 'Day' : px >= 23 ? 'Week' : px >= 8 ? 'Month' : px >= 3 ? 'Quarter' : 'Year'
+    set({ scale, zoom: Math.min(2.5, Math.max(0.05, px / scales[scale])) })
+    navigate((x) => ({ step: 0, key: x.key + 1, target: start, fit: true }))
   }
   function go(step = 0, target?: number) {
     if (mode === 'Workload') {
@@ -247,30 +297,17 @@ export function Gantt({
     if (next) void commit(next, forward ? 'redo' : 'undo')
   }
 
-  const list = useMemo(() => {
-    const q = v.search.trim().toLowerCase()
-    const valid = (t: Task) => {
-      const r = plan.rows.get(t.id)
-      if (!r || (q && !(t.name + ' ' + (t.owner || '')).toLowerCase().includes(q))) return false
-      switch (v.filter) {
-        case 'Critical':
-          return (r.slack ?? 1) <= 0
-        case 'At risk':
-          return !!(r.over || r.late || r.conflict)
-        case 'Milestones':
-          return !t.group && !t.duration
-        case 'Backlog':
-          return !t.group && t.start === undefined
-        case 'Incomplete':
-          return r.progress < 100
-        default:
-          return true
-      }
-    }
-    return plan.rows.size
-      ? hierarchy(p.tasks, new Set(v.fold), q || v.filter !== 'All tasks' ? valid : undefined)
-      : []
-  }, [p, plan, v.search, v.fold, v.filter])
+  const lastIndex = useRef<ReturnType<typeof taskIndex>['tree'] | undefined>(undefined)
+  const hasRows = !!plan.rows.size
+  const index = useMemo(() => taskIndex(hasRows ? p.tasks : [], lastIndex.current), [p.tasks, hasRows])
+  React.useLayoutEffect(() => {
+    lastIndex.current = index.tree
+  }, [index])
+  const query = React.useDeferredValue(v.search)
+  const list = useMemo(
+    () => (plan.rows.size ? index.view(plan, v.fold, v.filter, query) : []),
+    [index, plan, v.fold, v.filter, query],
+  )
   function reorder(id: string, target: string, inside: boolean) {
     const t = p.tasks.find((x) => x.id === id),
       dest = p.tasks.find((x) => x.id === target)
@@ -300,6 +337,8 @@ export function Gantt({
     })
   }
   const a: Actions = {
+    batch: (changes) => commit({ ...p, tasks: p.tasks.map((t) => changes.get(t.id) ?? t) }),
+    insert: (t) => commit({ ...p, tasks: [...p.tasks, t] }),
     change,
     context: (t) => open({ type: 'Task actions', task: t }),
     edit: (t) => open({ type: 'Task', task: t }),
@@ -341,14 +380,16 @@ export function Gantt({
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (
+        e.defaultPrevented ||
         panel ||
+        operation ||
         !ref.current?.contains(document.activeElement) ||
         /INPUT|SELECT|TEXTAREA/.test((e.target as HTMLElement).tagName)
       )
         return
       if (e.key === 'Escape') {
-        select(new Set())
-        fullscreen(false)
+        if (selected.size) select(new Set())
+        else fullscreen(false)
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault()
@@ -423,13 +464,14 @@ export function Gantt({
             <i className="ag-div" />
           </>
         )}
+        {toolbar}
         {btn('Views', <Bookmark />)}
-        {allowExport && btn('Import & export', <Download />)}
+
         {btn('Project tools', <Ellipsis />)}
         {icon(full ? 'Exit fullscreen' : 'Fullscreen', full ? <Minimize2 /> : <Maximize2 />, () =>
           fullscreen(!full),
         )}
-        {!readOnly && (
+        {!readOnly && !sectionMode && (
           <button className="ag-primary" onClick={() => add()} disabled={busy}>
             <Plus />
             Add task
@@ -441,7 +483,7 @@ export function Gantt({
           <Search />
           <input
             aria-label="Search tasks"
-            placeholder="Search tasks..."
+            placeholder="Search"
             value={v.search}
             onChange={(e) => set({ search: e.target.value })}
           />
@@ -464,7 +506,18 @@ export function Gantt({
             ))}
           </select>
         </label>
-        {btn('Display', <SlidersHorizontal />)}
+        {mode === 'Workload' ? (
+          <button className="ag-button" onClick={() => operate({ type: 'Resource leveling' })}>
+            Level resources
+          </button>
+        ) : (
+          btn('Display', <SlidersHorizontal />)
+        )}
+        {mode === 'Tasks' && (
+          <span className="ag-hint">
+            Double-click to edit · Shift + arrows to select · Ctrl + D to fill
+          </span>
+        )}
         {mode !== 'Tasks' && (
           <>
             <i className="ag-div" />
@@ -479,12 +532,20 @@ export function Gantt({
                 title="Go to a date"
                 onClick={() => open({ type: 'Go to date' })}
               >
-                {titleMonth(period)} <ChevronDown />
+                {mode === 'Timeline' ? span || titleMonth(period) : titleMonth(period)} <ChevronDown />
               </button>
             </div>
             <span className="ag-space" />
             {mode === 'Timeline' && (
               <>
+                {icon(
+                  v.timelineOnly ? 'Show task list' : 'Hide task list',
+                  v.timelineOnly ? <PanelLeftOpen /> : <PanelLeftClose />,
+                  () => set({ timelineOnly: !v.timelineOnly }),
+                  false,
+                  !!v.timelineOnly,
+                )}
+                {icon(selected.size ? 'Fit selection' : 'Fit project', <Scan />, fit, !list.length)}
                 {icon(
                   'Critical path',
                   <GitBranch />,
@@ -496,8 +557,8 @@ export function Gantt({
                   {icon(
                     'Zoom out',
                     <Minus />,
-                    () => set({ zoom: Math.max(0.5, v.zoom - 0.25) }),
-                    v.zoom <= 0.5,
+                    () => set({ zoom: Math.max(0.05, v.zoom - 0.25) }),
+                    v.zoom <= 0.05,
                   )}
                   <label className="ag-button">
                     {v.scale}
@@ -525,19 +586,22 @@ export function Gantt({
         )}
       </div>
       {mode === 'Workload' ? (
-        <Workload {...{ resource, p, period, a, plan }} />
+        <Workload {...{ resource, p, period, a, plan, operate }} />
       ) : (
         <Timeline
-          {...{ plan, list, selected, select, set, readOnly, nav, mode, busy }}
+          allowCopy={allowExport}
+          {...{ plan, index, list, selected, select, set, readOnly, sectionMode, nav, mode, busy }}
           project={p}
           layout={v}
           actions={a}
           period={month}
+          range={setSpan}
         />
       )}
       <footer className="ag-footer">
         <span>
-          <b>{list.length.toLocaleString()}</b> rows
+          <b>{busy && !list.length ? '…' : list.length.toLocaleString()}</b>{' '}
+          {list.length === 1 ? 'row' : 'rows'}
         </span>
         <span>{plan.duration} working days</span>
         <button
@@ -553,18 +617,20 @@ export function Gantt({
         </button>
         <button onClick={() => set({ filter: v.filter === 'At risk' ? 'All tasks' : 'At risk' })}>
           {plan.conflicts + plan.overloaded > 0 && <TriangleAlert />}
-          {plan.conflicts} conflicts · {plan.overloaded} overloaded
+          {plan.conflicts} conflicts · {plan.overloaded.toLocaleString()} overloaded tasks
         </button>
         <span className="ag-space" />
-        {onReload && icon('Refresh project', <RefreshCw />, onReload, busy)}
+        {onReload && icon('Refresh project', <RefreshCw />, onReload, busy || saving)}
         <span>
-          {busy
-            ? 'Calculating…'
-            : readOnly
-              ? 'Read only'
-              : p.auto
-                ? 'Auto scheduling'
-                : 'Manual scheduling'}
+          {saving
+            ? 'Saving…'
+            : busy
+              ? 'Calculating…'
+              : readOnly
+                ? 'Read only'
+                : p.auto
+                  ? 'Auto scheduling'
+                  : 'Manual scheduling'}
         </span>
         {btn('Keyboard shortcuts', <Keyboard />)}
       </footer>
@@ -573,6 +639,7 @@ export function Gantt({
           {selected.size} selected{' '}
           {!readOnly && (
             <>
+              <button onClick={() => operate({ type: 'Bulk edit' })}>Bulk edit</button>
               <button onClick={() => shift(-1)}>
                 <ArrowLeft />
                 Earlier
@@ -585,6 +652,17 @@ export function Gantt({
           )}
           {icon('Clear selection', <X />, () => select(new Set()))}
         </div>
+      )}
+      {operation && (
+        <Operations
+          operation={operation}
+          {...{ p, plan, selected, commit, busy, readOnly }}
+          edit={(t) => {
+            operate(undefined)
+            a.edit(t)
+          }}
+          close={() => operate(undefined)}
+        />
       )}
       {panel && (
         <Panels
@@ -603,6 +681,7 @@ export function Gantt({
             lock,
             read,
             readOnly,
+            sectionMode,
             busy,
             go,
             warn,
@@ -626,7 +705,9 @@ function Workload({
   period,
   a,
   plan,
+  operate,
 }: {
+  operate: (op: Operation) => void
   resource: Map<string, Task[]>
   p: Project
   period: number
@@ -675,9 +756,16 @@ function Workload({
                 return (
                   <td key={d} data-load={sum > 100 ? 'over' : sum ? 'active' : 'empty'}>
                     <button
-                      title={work.map((t) => t.name).join(', ')}
+                      title={work
+                        .slice(0, 8)
+                        .map((t) => t.name)
+                        .join(', ')}
                       disabled={!work.length}
-                      onClick={() => a.edit(work[0])}
+                      onClick={() =>
+                        work.length === 1 && sum <= 100
+                          ? a.edit(work[0])
+                          : operate({ type: 'Resource leveling', owner: person, day: d, tasks: work })
+                      }
                     >
                       {sum ? sum + '%' : '—'}
                     </button>

@@ -21,6 +21,7 @@
     "react-dom": ">=18.2.0 <20"
   },
   "dependencies": {
+    "@v3r3v/advanced-table": "0.1.0",
     "@v3r3v/core": "0.1.0",
     "fflate": "0.8.2",
     "lucide-react": "^1.96.0"

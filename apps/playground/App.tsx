@@ -1,13 +1,14 @@
-import { Schedule } from './Schedule'
 import { ChartGantt } from 'lucide-react'
 import React, { useState, useMemo, useEffect } from 'react'
-import { AdvancedTable, type View } from '@v3r3v/advanced-table'
+import type { View } from '@v3r3v/advanced-table'
 import { columns, views, example, money, type Order } from './orders'
 import { BookOpen, Table2, Moon, Sun, Database, ChevronDown } from 'lucide-react'
-import { Docs } from './Docs'
 import { post, service, type Session } from './service'
 import './app.css'
-import '@v3r3v/advanced-table/style.css'
+
+const Schedule = React.lazy(() => import('./Schedule').then(({ Schedule }) => ({ default: Schedule })))
+const Docs = React.lazy(() => import('./Docs').then(({ Docs }) => ({ default: Docs })))
+const AdvancedTable = React.lazy(() => import('./Table')) as typeof import('./Table').default
 
 const examples = ['SQL Server', 'Local rows', 'Grouped rows', 'Tree rows']
 function Details({ row: r, columns }: { row: Order; columns: typeof import('./orders').columns }) {
@@ -116,7 +117,7 @@ function Ledger({ user, playground, logout }: Session & { logout: () => void }) 
   }, [user])
   const [route, page] = useState(location.hash.slice(1))
   const docs = playground && route === 'docs'
-  const gantt = !route || route === 'gantt' || route === 'sql-gantt'
+  const gantt = !route || route === 'gantt' || route === 'sql-gantt' || route === 'portfolio'
   const sample = playground && Object.hasOwn(samples, route) ? samples[route] : undefined
   const [theme, toggle] = useState(localStorage.getItem('atlas-theme') || 'light')
   const [choice, select] = useState(0)
@@ -178,9 +179,13 @@ function Ledger({ user, playground, logout }: Session & { logout: () => void }) 
       </nav>
       <main>
         {gantt ? (
-          <Schedule user={user} playground={playground} />
+          <React.Suspense fallback={<p role="status">Opening schedule…</p>}>
+            <Schedule user={user} playground={playground} />
+          </React.Suspense>
         ) : docs ? (
-          <Docs />
+          <React.Suspense fallback={<p role="status">Opening guides…</p>}>
+            <Docs />
+          </React.Suspense>
         ) : (
           <>
             <header className="page-title">
@@ -213,33 +218,35 @@ function Ledger({ user, playground, logout }: Session & { logout: () => void }) 
                 </label>
               )}
             </header>
-            <AdvancedTable<Order>
-              key={sample ? route : id}
-              label="Orders"
-              storageKey={sample ? undefined : playground ? 'atlas-playground-' + id : undefined}
-              columns={allowed}
-              views={
-                !playground
-                  ? presets
-                  : sample
-                    ? id === 3
-                      ? [sample.view]
-                      : [sample.view, ...views]
-                    : id === 2
-                      ? [{ name: 'By status', group: 'status', limit: 100 }, ...views]
-                      : id === 3
-                        ? [{ name: 'Order tree', hidden: ['notes', 'owner'] }]
-                        : views
-              }
-              source={source}
-              childrenOf={id === 3 ? (r) => r.lines : undefined}
-              detail={id !== 3 ? (r) => <Details row={r} columns={allowed} /> : undefined}
-              summarizeSelection={
-                user.read.includes('amount')
-                  ? (rows) => money(rows.reduce((n, r) => n + r.amount, 0))
-                  : undefined
-              }
-            />
+            <React.Suspense fallback={<p role="status">Opening orders…</p>}>
+              <AdvancedTable<Order>
+                key={sample ? route : id}
+                label="Orders"
+                storageKey={sample ? undefined : playground ? 'atlas-playground-' + id : undefined}
+                columns={allowed}
+                views={
+                  !playground
+                    ? presets
+                    : sample
+                      ? id === 3
+                        ? [sample.view]
+                        : [sample.view, ...views]
+                      : id === 2
+                        ? [{ name: 'By status', group: 'status', limit: 100 }, ...views]
+                        : id === 3
+                          ? [{ name: 'Order tree', hidden: ['notes', 'owner'] }]
+                          : views
+                }
+                source={source}
+                childrenOf={id === 3 ? (r) => r.lines : undefined}
+                detail={id !== 3 ? (r) => <Details row={r} columns={allowed} /> : undefined}
+                summarizeSelection={
+                  user.read.includes('amount')
+                    ? (rows) => money(rows.reduce((n, r) => n + r.amount, 0))
+                    : undefined
+                }
+              />
+            </React.Suspense>
           </>
         )}
       </main>

@@ -6,6 +6,8 @@
     "dist"
   ],
   "exports": {
+    "./source": "./dist/source.js",
+    "./editing": "./dist/editing.js",
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"

@@ -1,20 +1,8 @@
 import { useState, useRef } from 'react'
-import type { Field, Source, Change, RecordBase, Value } from './types.js'
+import type { Source, Change, RecordBase } from './types.js'
 import { get } from './source.js'
 
-export function parseValue<T>(field: Field<T>, input: string, row: T) {
-  if (!field.editable) throw Error(field.label + ' is read-only')
-  let v: Value = input
-  if (field.type === 'number') {
-    if (!input.trim() || !Number.isFinite(Number(input))) throw Error(field.label + ' requires a number')
-    v = Number(input)
-  }
-  if (field.options && !field.options.includes(input))
-    throw Error('Choose a listed ' + field.label.toLowerCase())
-  const issue = field.validate?.(v, row)
-  if (issue) throw Error(issue)
-  return v
-}
+export {parseValue} from './editing.js'
 interface Entry {
   forward: Change[]
   inverse: Change[]

@@ -1,7 +1,7 @@
 export type LinkType = 'FS' | 'SS' | 'FF' | 'SF'
 export type Link = { from: string; type: LinkType; lag: number }
 export type Calendar = { weekdays: number[]; holidays: number[] }
-export type Marker = { name: string; day: number }
+export type Marker = { name: string; day: number; end?: number }
 export type Task = {
   id: string
   name: string
@@ -55,6 +55,7 @@ export type Plan = {
 }
 export type Scale = 'Day' | 'Week' | 'Month' | 'Quarter' | 'Year'
 export type Layout = {
+  timelineOnly?: boolean
   scale: Scale
   compact: boolean
   critical: boolean
@@ -88,6 +89,9 @@ export type GanttProps = {
   project: Project
   onChange?: (project: Project) => void | Promise<void>
   workspace?: Workspace
+  toolbar?: import('react').ReactNode
+  saving?: boolean
+  sectionMode?: boolean
   allowExport?: boolean
   onExport?: (format: string) => Promise<void>
   onReload?: () => void

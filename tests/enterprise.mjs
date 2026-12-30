@@ -109,6 +109,45 @@ try {
   const pageData = await (await api('gantt/page', { offset: 0, revision: 2 }, admin)).json()
   assert.equal(pageData.tasks[0].progress, 80)
   assert.equal(pageData.tasks.length, 2)
+  const second = {
+    ...updated,
+    projectKey: 'qa-companion',
+    revision: 0,
+    config: { ...config, name: 'Phase B' },
+    upsert: [...updated.upsert, { position: 2, task: { ...t, id: 'x', name: 'Independent' } }],
+  }
+  const other = await api('gantt/save', second, admin)
+  assert.equal(other.status, 200, await other.text())
+  assert.equal((await (await api('gantt/portfolio', {}, admin)).json()).length, 2)
+  assert.deepEqual(await (await api('gantt/portfolio', {}, reader)).json(), [])
+  const opts = { projectKey: second.projectKey, revision: 1 }
+  const branches = await (await api('gantt/sections', opts, admin)).json()
+  assert.deepEqual(
+    branches.map((x) => x.total),
+    [2, 1],
+  )
+  const slice = await (
+    await api('gantt/page', { ...opts, section: branches[1].sectionKey, offset: 0 }, admin)
+  ).json()
+  assert.deepEqual(slice.positions, [2])
+  assert.equal(slice.tasks[0].name, 'Independent')
+  const changed = {
+    ...second,
+    revision: 1,
+    upsert: [{ position: 2, task: { ...slice.tasks[0], progress: 55 } }],
+  }
+  const update = await api('gantt/save', changed, admin)
+  assert.equal(update.status, 200, await update.text())
+  const full = await (await api('gantt/page', { ...opts, revision: 2, offset: 0 }, admin)).json()
+  assert.deepEqual(
+    full.tasks.map((t) => t.progress),
+    [80, 50, 55],
+  )
+  assert.equal((await api('gantt/save', changed, admin)).status, 409)
+  assert.equal((await api('gantt/page', { ...opts, offset: 0 }, admin)).status, 409)
+  console.log(
+    'Multi-project portfolio, scoped sections, SQL metadata delta, stale revision and isolation OK',
+  )
   const { defaults } = await import('../packages/gantt/dist/index.js')
   const saved = await (
     await api('gantt/views/save', { name: 'QA', layout: defaults, shared: true }, admin)
@@ -210,11 +249,30 @@ try {
   await page.getByRole('button', { name: 'Save changes' }).click()
   await page.locator('.backend').filter({ hasText: 'Revision 4' }).waitFor()
   await page.reload()
-  await page.locator('.ag-field').filter({ hasText: '90%' }).first().waitFor()
+  await page.locator('[aria-label="Task A schedule"][data-summary*="90%"]').waitFor()
   const more = Array.from({ length: 1550 }, (_, i) => ({ position: i + 1, task: { ...t, id: 'w' + i } }))
   assert.equal((await api('gantt/save', { ...create, revision: 4, upsert: more }, admin)).status, 200)
   await page.reload()
   await page.locator('.ag-footer b').filter({ hasText: '1,551' }).waitFor()
+  await page.goto(origin + '/#portfolio')
+  const sectionReads = []
+  page.on('request', (req) => {
+    if (req.url().endsWith('/api/gantt/page')) sectionReads.push(req.postDataJSON())
+  })
+  await page.reload()
+  await page.getByRole('button', { name: 'Sections of Phase B' }).click()
+  await page.locator('.pf-section').filter({ hasText: 'Independent' }).click()
+  await page.getByRole('button', { name: 'Complete Independent' }).waitFor()
+  assert.equal(await page.locator('.ag-grip').count(), 0)
+  await page.getByRole('button', { name: 'Complete Independent' }).click()
+  await page.locator('.backend').filter({ hasText: 'Revision 3' }).waitFor()
+  assert.ok(sectionReads.length && sectionReads.every((r) => r.section === branches[1].sectionKey))
+  const checkSection = await (await api('gantt/page', { ...opts, revision: 3, offset: 0 }, admin)).json()
+  assert.deepEqual(
+    checkSection.tasks.map((t) => t.progress),
+    [80, 50, 100],
+  )
+  console.log('Direct SQL section load and independent edit OK')
   await page.getByRole('button', { name: 'Sign out' }).click()
   await page.getByLabel('Password').waitFor()
   assert.deepEqual(errors, [])

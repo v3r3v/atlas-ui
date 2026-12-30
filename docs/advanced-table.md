@@ -47,7 +47,7 @@ The Vite preview accepts only the default synthetic database. For a private depl
 
 ## Reuse the component
 
-Build the packages with `npm run library`, then run `npm pack --workspace @v3r3v/advanced-table` from the repository root. Install the resulting archive in your React 18.2 or 19 project. The table can be used independently. The archive includes the ESM component, type declarations and stylesheet.
+Build the packages with `npm run library`, then run `npm pack --workspace @v3r3v/advanced-table` from the repository root. Install the resulting archive in your React 18.2 or 19 project. The table can be used independently. The archive includes the ESM component, type declarations and stylesheet. Use `@v3r3v/advanced-table/source` for data adapters without loading the grid. Import `parseValue`, `fillRows` and `rangeStats` from `@v3r3v/advanced-table/editing` for the same validation, fill and range calculations used by Atlas Gantt.
 
 ```tsx
 import { AdvancedTable, memorySource, type Field } from '@v3r3v/advanced-table'

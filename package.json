@@ -15,7 +15,7 @@
     "test": "npm run library && node --test tests/*.test.mjs",
     "check": "node tests/browser.mjs && node tests/columns.mjs && node tests/export.mjs && node tests/sheet.mjs",
     "test:enterprise": "node tests/enterprise.mjs",
-    "check:gantt": "node tests/gantt-browser.mjs",
+    "check:gantt": "node tests/gantt-browser.mjs && node tests/planning.mjs",
     "benchmark": "node tests/benchmark.mjs",
     "test:sql": "node tests/sql.mjs"
   },

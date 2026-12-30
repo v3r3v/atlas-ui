@@ -58,13 +58,33 @@ try {
       )
     if (!b) throw Error('Expected a task bar')
     await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
+    // Capture drop to committed UI inside Chrome, excluding automation polling delays.
+    await page.locator('.ag-top [aria-label="Undo"]').evaluate((button) => {
+      if (!button.disabled) throw Error('Expected a fresh schedule')
+      window.commitLatency = new Promise((resolve) => {
+        window.addEventListener(
+          'pointerup',
+          () => {
+            const start = performance.now()
+            const observer = new MutationObserver(() => {
+              if (button.disabled) return
+              observer.disconnect()
+              resolve(Math.round(performance.now() - start))
+            })
+            observer.observe(button, { attributes: true, attributeFilter: ['disabled'] })
+          },
+          { once: true, capture: true },
+        )
+      })
+    })
     await page.mouse.down()
     const drag = performance.now()
     await page.mouse.move(b.x + b.width / 2 + 36, b.y + b.height / 2, { steps: 12 })
     await page.mouse.up()
     await page.locator('.ag-top [aria-label="Undo"]:enabled').waitFor()
     const saved = Math.round(performance.now() - drag)
-    console.log(JSON.stringify({ n, cold, recalc, load, count, scroll, saved }))
+    const drop = await page.evaluate(() => window.commitLatency)
+    console.log(JSON.stringify({ n, cold, recalc, load, count, scroll, saved, drop }))
   }
 } catch (e) {
   console.error((await page.locator('body').innerText()).slice(-280))

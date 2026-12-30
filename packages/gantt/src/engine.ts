@@ -34,7 +34,13 @@ function validateProject(p: Project, known?: Map<string, Task>) {
   requireValue(
     Array.isArray(p.markers) &&
       p.markers.length <= 500 &&
-      p.markers.every((m) => m && text(m.name) && validDay(m.day)),
+      p.markers.every(
+        (m) =>
+          m &&
+          text(m.name) &&
+          validDay(m.day) &&
+          (m.end === undefined || (validDay(m.end) && m.end >= m.day)),
+      ),
     'Invalid timeline marker',
   )
   requireValue(
@@ -168,11 +174,201 @@ function graph(tasks: Map<string, Task>): Graph {
   return { order, groups, children, out, depth }
 }
 type Slot = { start: number; end: number; conflict: boolean }
-type Prior = { g: Graph; slots: Map<string, Slot>; tasks: Map<string, Task>; calendar: string }
-// Cache the forward pass for unchanged branches. Float and resource load can change anywhere.
-export function createScheduler() {
+type LoadIndex = Map<string, Map<number, number>>
+type Prior = {
+  g: Graph
+  slots: Map<string, Slot>
+  tasks: Map<string, Task>
+  calendar: string
+  project: Project
+  plan: Plan
+  first: number
+  last: number
+  loads?: LoadIndex
+}
+
+// Index short assignments by workday. Large spans use the event sweep without a per-day allocation.
+function buildLoads(slots: Prior['slots'], tasks: Prior['tasks']) {
+  const index: LoadIndex = new Map()
+  let budget = 1000000
+  for (const [id, s] of slots) {
+    const t = tasks.get(id)!
+    if (!t.owner || !t.duration) continue
+    if ((budget -= t.duration) < 0) return
+    let days = index.get(t.owner)
+    if (!days) index.set(t.owner, (days = new Map()))
+    for (let i = s.start; i < s.end; i++) days.set(i, (days.get(i) ?? 0) + (t.allocation ?? 100))
+  }
+  return index
+}
+function incremental(prev: Prior, p: Project, mutable: boolean) {
+  const old = prev.project
+  if (
+    old.tasks.length !== p.tasks.length ||
+    old.calendar !== p.calendar ||
+    old.markers !== p.markers ||
+    old.baselines !== p.baselines ||
+    old.auto !== p.auto ||
+    old.name !== p.name
+  )
+    return
+  const edits = new Map<string, Task>()
+  let timing = false
+  for (let i = 0; i < p.tasks.length; i++) {
+    const t = p.tasks[i],
+      a = old.tasks[i]
+    if (a === t) continue
+    if (
+      !t ||
+      t.id !== a.id ||
+      t.parent !== a.parent ||
+      t.group ||
+      a.group ||
+      edits.size >= 500 ||
+      JSON.stringify(t.links) !== JSON.stringify(a.links)
+    )
+      return
+    if (
+      t.start !== a.start ||
+      t.duration !== a.duration ||
+      t.earliest !== a.earliest ||
+      t.latest !== a.latest ||
+      a.owner !== t.owner ||
+      a.allocation !== t.allocation
+    )
+      timing = true
+    edits.set(t.id, t)
+  }
+  validateProject({ ...p, tasks: [...edits.values()], markers: [], baselines: [] })
+  const task = (id: string) => edits.get(id) ?? prev.tasks.get(id)!
+  const affected = new Set(edits.keys()),
+    groups = new Set<string>()
+  const rows = new Map<string, Row>(),
+    slots = new Map<string, Slot>()
+  const next = { ...prev.plan, recomputed: 0 }
+  const cal = calendarTools(p.calendar)
+  const deltas: LoadIndex = new Map()
+  if (timing) {
+    if (!prev.loads) return
+    // A connected component can be scheduled independently as long as the project boundaries hold.
+    for (const id of affected) {
+      for (const child of prev.g.out.get(id) ?? []) affected.add(child)
+      for (const l of task(id).links ?? []) affected.add(l.from)
+      if (affected.size > 2048) return
+    }
+    const slice = [...affected].map((id) => ({ ...task(id), parent: undefined, owner: undefined }))
+    if (slice.some((t) => t.start === undefined || !prev.slots.has(t.id))) return
+    const local = createScheduler(false, prev.last)({ ...p, tasks: slice, markers: [], baselines: [] })
+    const load = (t: Task, s: Slot, dir: number) => {
+      if (!t.owner || !t.duration) return
+      let days = deltas.get(t.owner)
+      if (!days) deltas.set(t.owner, (days = new Map()))
+      for (let i = s.start; i < s.end; i++) days.set(i, (days.get(i) ?? 0) + dir * (t.allocation ?? 100))
+    }
+    let budget = 50000
+    for (const id of affected) {
+      const t = task(id),
+        before = prev.slots.get(id)!,
+        oldRow = prev.plan.rows.get(id)!,
+        r = local.rows.get(id)!
+      const start = cal.index(r.start!),
+        s = { start, end: start + t.duration, conflict: !!r.conflict }
+      if ((budget -= t.duration + prev.tasks.get(id)!.duration) < 0) return
+      if (
+        start < prev.first ||
+        s.end > prev.last ||
+        r.end! > prev.plan.last ||
+        (before.start === prev.first && start !== prev.first) ||
+        (before.end === prev.last && s.end !== prev.last) ||
+        (oldRow.end === prev.plan.last && r.end !== prev.plan.last)
+      )
+        return
+      slots.set(id, s)
+      load(prev.tasks.get(id)!, before, -1)
+      load(t, s, 1)
+      rows.set(id, { ...r, depth: oldRow.depth })
+    }
+    // Crossing capacity can change flags on tasks outside this component. Use the full sweep then.
+    for (const [owner, days] of deltas)
+      for (const [d, delta] of days) {
+        const before = prev.loads.get(owner)?.get(d) ?? 0
+        if (before > 100 !== before + delta > 100) return
+      }
+    for (const [id, s] of slots) {
+      const t = task(id)
+      if (!t.owner || !(t.allocation ?? 100)) continue
+      for (let d = s.start; d < s.end; d++)
+        if ((prev.loads.get(t.owner)?.get(d) ?? 0) > 100) {
+          rows.get(id)!.over = true
+          break
+        }
+    }
+    next.recomputed = affected.size
+  }
+  for (const id of affected) {
+    const t = task(id),
+      before = prev.plan.rows.get(id)!
+    if (!timing) {
+      const r = { ...before, progress: t.progress }
+      if (r.end !== undefined) r.late = t.due !== undefined && (t.actualEnd ?? r.end) > t.due
+      rows.set(id, r)
+    }
+    const r = rows.get(id)!
+    next.overloaded += Number(!!r.over) - Number(!!before.over)
+    next.critical += Number((r.slack ?? 1) <= 0) - Number((before.slack ?? 1) <= 0)
+    next.conflicts += Number(!!(r.late || r.conflict)) - Number(!!(before.late || before.conflict))
+    let parent = t.parent
+    while (parent && !groups.has(parent)) {
+      groups.add(parent)
+      parent = task(parent).parent
+    }
+  }
+  for (const id of [...groups].sort((a, b) => prev.g.depth.get(b)! - prev.g.depth.get(a)!)) {
+    const row = { ...prev.plan.rows.get(id)! }
+    let sum = 0,
+      first = Infinity,
+      last = -Infinity
+    for (const child of prev.g.children.get(id) ?? []) {
+      const r = rows.get(child) ?? prev.plan.rows.get(child)!
+      sum += r.progress * r.count
+      if (r.start !== undefined) {
+        first = Math.min(first, r.start)
+        last = Math.max(last, r.end!)
+      }
+    }
+    row.progress = Math.round(sum / (row.count || 1))
+    if (first !== Infinity) {
+      row.start = first
+      row.end = last
+      row.duration = cal.length(first, last)
+    }
+    rows.set(id, row)
+  }
+  // Publish only after every check succeeds.
+  next.rows = mutable ? prev.plan.rows : new Map(prev.plan.rows)
+  for (const [id, r] of rows) next.rows.set(id, r)
+  for (const [id, s] of slots) prev.slots.set(id, s)
+  for (const [id, t] of edits) prev.tasks.set(id, t)
+  for (const [owner, days] of deltas) {
+    let dest = prev.loads!.get(owner)
+    if (!dest) prev.loads!.set(owner, (dest = new Map()))
+    for (const [d, delta] of days) dest.set(d, (dest.get(d) ?? 0) + delta)
+  }
+  prev.project = p
+  prev.plan = next
+  return { next, rows }
+}
+// The worker keeps private mutable rows. Public callers receive immutable snapshots.
+export function createScheduler(privateCache = false, horizon?: number) {
   let prior: Prior | undefined
-  return (project: Project): Plan => {
+  return (project: Project, publish?: (delta: Map<string, Row>) => void): Plan => {
+    if (prior && project.tasks.length >= 800) {
+      const partial = incremental(prior, project, privateCache)
+      if (partial) {
+        publish?.(partial.rows)
+        return partial.next
+      }
+    }
     const tasks = validateProject(project, prior?.tasks)
     const cal = calendarTools(project.calendar),
       calendar = JSON.stringify([project.calendar, project.auto])
@@ -270,7 +466,7 @@ export function createScheduler() {
       if (!slot) continue
       const task = tasks.get(id)!,
         row = rows.get(id)!
-      let value = Math.min(latest.get(id) ?? Infinity, last - task.duration)
+      let value = Math.min(latest.get(id) ?? Infinity, (horizon ?? last) - task.duration)
       if (task.latest !== undefined)
         value = Math.min(value, cal.index(task.latest + 1) - Math.max(1, task.duration))
       row.slack = value - slot.start
@@ -319,8 +515,7 @@ export function createScheduler() {
       if (r.start !== undefined) r.duration = cal.length(r.start, r.end!)
       rows.set(id, r)
     }
-    prior = { tasks, g, calendar, slots }
-    return {
+    const result = {
       rows,
       first: slots.size ? cal.date(first) : today(),
       last: slots.size ? lastDisplayed : today(),
@@ -330,6 +525,18 @@ export function createScheduler() {
       overloaded,
       recomputed,
     }
+    prior = {
+      tasks,
+      g,
+      calendar,
+      slots,
+      project,
+      plan: result,
+      first,
+      last,
+      loads: project.tasks.length >= 800 ? buildLoads(slots, tasks) : undefined,
+    }
+    return result
   }
 }
 export function schedule(p: Project) {

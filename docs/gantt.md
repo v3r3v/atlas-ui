@@ -1,6 +1,6 @@
 # Atlas Gantt
 
-[Playground](http://127.0.0.1:5177/#gantt) · [SQL schedule](http://127.0.0.1:5177/#sql-gantt) · [Types](../packages/gantt/src/types.ts) · [Installation](../README.md#reuse-in-another-app)
+[Playground](http://127.0.0.1:5177/#gantt) · [Portfolio](http://127.0.0.1:5177/#portfolio) · [SQL schedule](http://127.0.0.1:5177/#sql-gantt) · [Types](../packages/gantt/src/types.ts) · [Installation](../README.md#reuse-in-another-app)
 
 ## React example
 
@@ -28,11 +28,23 @@ Use `initialLayout` and `onLayoutChange` to integrate your preferences. An optio
 
 ## Working on the timeline
 
-- Drag a bar, resize its ends or adjust progress. Drag its connector to another task to create a link. Click a connector to edit or remove a dependency. Select multiple tasks to shift them together.
+- Drag a bar, resize its ends or adjust progress. Drag its connector to another task to create a link. Click a connector to edit or remove a dependency. Use the row checkboxes to select multiple tasks and drag any selected bar to move the set. The progress ring marks completion independently. Hover for details, trace a dependency chain and check affected tasks and milestones before dropping.
 - Click a task name for full details or right-click a row for actions. Focus a title and press F2 to rename. Use Alt with up or down to reorder and Alt with left or right to change nesting. Use Ctrl+Z and Ctrl+Shift+Z to undo or redo.
-- Drag the divider to resize the task list. Use Display for columns, compact rows and markers. Switch to Tasks for additional fields. Choose Workload to inspect daily assignments by person. Loads over 100% are highlighted.
+- Drag the divider to resize the task list. The pane hides columns that no longer fit. Hide the task list for a wider timeline. Fit the project or a selection and use the date range to jump to a day. Use Display for columns, compact rows and markers. Switch to Tasks for additional fields. Choose Workload to inspect daily assignments by person. Loads over 100% are highlighted.
 - Project tools includes calendars, scheduling, baselines, timeline markers, templates and keyboard shortcuts. Save up to ten snapshots. Variance is the actual finish, or current forecast when unfinished, minus the baseline finish in calendar days. Without a baseline, an actual finish is compared with the current plan.
 - Explore the launch, construction and training templates or create an empty plan. In-memory edits last while the schedule example is mounted. For durable edits, use the SQL schedule.
+
+## Grid editing
+
+Choose **Tasks** for the widest grid. Visible data columns in Timeline use the same editors. Add columns through Display. Select a cell and press F2, type or double-click. Enter commits and moves vertically, Tab moves horizontally and Escape cancels. Shift reverses movement. Dates use ISO format. Changing Finish recalculates duration on the working calendar.
+
+Drag across cells or extend a selection with Shift and the arrow keys. The selection reports count and numeric statistics. Copy and paste tab-separated rectangles with Ctrl+C and Ctrl+V. Drag the fill handle to repeat a pattern or use Ctrl+D to fill from the first selected row. Paste and fill accept up to 500 target rows per change. Choose existing individual tasks. Group values, float and variance are calculated. A validation error rejects the entire batch. Undo and redo operate on batches. Use row selection and **Bulk edit** for nonadjacent tasks, custom fields and predecessor changes.
+
+## Planning across projects
+
+- **Workload** shows daily capacity. Open a load to inspect its assignments. Level an overload by moving a task to a free working slot or assigning another available person. Review the resulting schedule before applying. Suggestions use the loaded tasks, a 100% working-day limit and the task’s latest finish. Check downstream changes before accepting a proposal.
+- **What-if scenario** starts an isolated copy of the current full project. Make normal edits, compare dates and resource counts, then discard or confirm replacement. Drafts live in memory. Leaving the workspace clears them.
+- **Portfolio** compares two schedules. The local examples and projects you create there are in memory. The [SQL portfolio](http://127.0.0.1:5177/#portfolio) reads summaries before loading any tasks. Open an entire project or use its layers button to search connected sections. Each section contains complete groups and both ends of every dependency. One highly connected project can form a single section. Critical path and capacity in section mode reflect only the loaded section. Open the full project for structural changes, scenarios or changes to project settings.
 
 ## Scheduling rules
 
@@ -42,7 +54,7 @@ Each task has a stable unique ID. Parent IDs must refer to groups. Group dates r
 
 Automatic mode respects requested starts, earliest starts and predecessor bounds. Manual mode flags dependency conflicts. A latest finish or due date can flag an exception. Float is measured in working days. Resource warnings flag overload for review and leave assignment decisions to the planner.
 
-Use `schedule(project)` from `@v3r3v/gantt/engine` outside React. It returns a plan with a row map by ID. Use `createScheduler()` to reuse the graph across consecutive immutable edits. A changed duration invalidates the affected forward chain. Float, rollups and resource analysis still consider the wider project.
+Use `schedule(project)` from `@v3r3v/gantt/engine` outside React. It returns a plan with a row map by ID. Use `createScheduler()` to reuse the graph across consecutive immutable edits. Small edits to a large plan reuse its graph and update affected rows and ancestor groups. Date edits may recalculate a connected component. Changes to project boundaries, capacity thresholds or graph structure can require a full pass.
 
 ## SQL and scale
 
@@ -50,24 +62,25 @@ The [sample client](../apps/playground/remote.ts) and [server](../server/gantt.m
 
 | Operation | Behavior |
 | --- | --- |
-| `open`, `page` | Open the team and region schedule and read batches of up to 1,000 tasks at the requested revision. |
+| `portfolio`, `sections` | List projects for the current team and region or read the section names, IDs and sizes at a project revision. |
+| `open`, `page` | Pass a project key and an optional section key to the page request and read batches of up to 1,000 tasks at the requested revision. |
 | `save` | Send revision, project config, removed IDs and positioned task upserts. The server validates the resulting graph and writes the changes and audit event in one transaction. A stale revision returns HTTP 409. |
 | `views`, `views/save`, `views/remove` | Read personal and team layouts, save personal or shared layouts and remove owned views. |
 | `history`, `export` | Inspect recent audit records or record an authorized export request. Each schedule change records a count and a sample of up to 25 task changes. |
 
-The SQL example uses one project per team and region. It loads the complete dependency graph for editing. Saves check the full project and reject competing edits. Refresh to retrieve the latest revision. The lazy hierarchy example uses `loadChildren` and `lazyGroups` in read-only mode. Its rollups reflect loaded tasks.
+SQL projects use the same API with a project key (default `main`). The playground queues saves in the background, combines pending changes and shows the last acknowledged revision on error. A retry preserves pending edits. For a conflict, save the full project as a copy or recover a temporary scenario before discarding changes. Concurrent writes use one revision per project. Small metadata edits write changed rows and update summary counts. Schedule, resource and structure changes validate the full graph on the server. The lazy hierarchy example uses `loadChildren` and `lazyGroups` in read-only mode. Its rollups reflect loaded tasks.
 
-The scheduler accepts up to 100,000 rows. The timeline renders a window of rows, time labels and connectors. Starting at 1,500 rows, a module worker calculates the plan in supported browsers. Above 800 rows, full linked recalculation waits for drop while the dragged bar previews its position. Undo retains 50 changes, reduced to eight for projects above 10,000 rows.
+The scheduler accepts up to 100,000 rows. The timeline renders a window of rows, time labels and connectors. Starting at 1,500 rows, a module worker calculates the plan in supported browsers. For large plans, dragging previews up to 3,000 connected tasks. Larger dependency chains recalculate on drop. The worker sends changed rows for incremental operations. Undo retains 50 changes, reduced to eight for projects above 10,000 rows.
 
 ### Sample benchmark
 
-One local run of `npm run benchmark` with installed headless Chrome against the development server produced these results. All times are milliseconds. The benchmark switches in-memory examples, scrolls to the end and simulates a 12-step drag until Undo becomes available. The separate engine test edits one of many eight-task chains.
+Three local runs of `npm run benchmark` in installed headless Chrome against the development server produced these medians. Times are milliseconds. The benchmark switches in-memory examples, scrolls to the end and simulates a 12-step drag. The drag column includes automated pointer movement and waiting for Undo. Drop measures pointer release to Undo being enabled, using a DOM observer in the browser. The separate engine test edits one of many eight-task chains.
 
-| Rows | Example load | Rendered rows | Scroll + two frames | Drag through update | Engine recalculation |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 118 | 21 | 123 | 188 | 2 |
-| 10,000 | 167 | 21 | 21 | 213 | 11 |
-| 100,000 | 917 | 21 | 30 | 685 | 222 |
+| Rows | Example load | Rendered rows | Scroll + two frames | Drag through update | Drop | Engine recalculation |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 114 | 21 | 25 | 268 | 62 | 1 |
+| 10,000 | 133 | 21 | 18 | 118 | 18 | 2 |
+| 100,000 | 913 | 21 | 29 | 270 | 87 | 21 |
 
 These figures exclude SQL round trips and vary with hardware, browser load and graph shape. Test representative data and concurrency before setting performance targets.
 

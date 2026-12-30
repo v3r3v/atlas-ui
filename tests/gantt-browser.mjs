@@ -114,6 +114,7 @@ try {
   await click('Save view')
   await dlg.getByText('Planners', { exact: false }).waitFor()
   await click('Close')
+  await click('Project tools')
   await click('Import & export')
   for (const format of ['Excel', 'CSV', 'PDF']) {
     const event = p.waitForEvent('download')

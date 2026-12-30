@@ -18,7 +18,8 @@ import {
   Hexagon,
   Cloud,
 } from 'lucide-react'
-import { memorySource, type Field, type View } from '@v3r3v/advanced-table'
+import type { Field, View } from '@v3r3v/advanced-table'
+import { memorySource } from '@v3r3v/advanced-table/source'
 export interface Order {
   id: number
   revision: number

@@ -37,6 +37,7 @@ type Props = {
   workspace?: Workspace
   allowExport: boolean
   onExport?: (s: string) => Promise<void>
+  sectionMode?: boolean
   readOnly: boolean
   editable: boolean
   read: boolean
@@ -107,6 +108,7 @@ export function Dialog({
     el?.focus()
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.stopPropagation()
         e.preventDefault()
         close()
       }
@@ -161,6 +163,7 @@ export function Panels(props: Props) {
     plan,
     set,
     readOnly,
+    sectionMode,
     editable,
     lock,
     read,
@@ -184,6 +187,7 @@ export function Panels(props: Props) {
   const [data, importing] = useState<Task[]>([]),
     [events, history] = useState<EventRecord[]>([]),
     [views, list] = useState<Saved[]>([])
+  const [rangeEnd, setRangeEnd] = useState<number>()
   const [date, pick] = useState<number | undefined>(today())
   const [rel, relation] = useState<Link>(link || { from: '', type: 'FS', lag: 0 })
   const [destination, target] = useState(t.id)
@@ -352,48 +356,52 @@ export function Panels(props: Props) {
         )}
         {!readOnly && (
           <>
-            <button
-              onClick={() =>
-                open({
-                  type: 'Task',
-                  task: {
-                    id: 't' + crypto.randomUUID(),
-                    parent: t.group ? t.id : t.parent,
-                    name: '',
-                    duration: 1,
-                    progress: 0,
-                    start: row?.start ?? today(),
-                  },
-                })
-              }
-            >
-              <Plus />
-              {t.group ? 'Add subtask' : 'Add sibling task'}
-            </button>
+            {!sectionMode && (
+              <button
+                onClick={() =>
+                  open({
+                    type: 'Task',
+                    task: {
+                      id: 't' + crypto.randomUUID(),
+                      parent: t.group ? t.id : t.parent,
+                      name: '',
+                      duration: 1,
+                      progress: 0,
+                      start: row?.start ?? today(),
+                    },
+                  })
+                }
+              >
+                <Plus />
+                {t.group ? 'Add subtask' : 'Add sibling task'}
+              </button>
+            )}
             {!t.group && (
               <>
                 <button onClick={() => open({ type: 'Dependency', task: t })}>
                   <GitBranch />
                   Add dependency
                 </button>
-                <button
-                  onClick={() =>
-                    open({
-                      type: 'Task',
-                      task: {
-                        ...t,
-                        id: 't' + crypto.randomUUID(),
-                        name: (t.name + ' copy').slice(0, 180),
-                        progress: 0,
-                        actualStart: undefined,
-                        actualEnd: undefined,
-                      },
-                    })
-                  }
-                >
-                  <Copy />
-                  Duplicate task
-                </button>
+                {!sectionMode && (
+                  <button
+                    onClick={() =>
+                      open({
+                        type: 'Task',
+                        task: {
+                          ...t,
+                          id: 't' + crypto.randomUUID(),
+                          name: (t.name + ' copy').slice(0, 180),
+                          progress: 0,
+                          actualStart: undefined,
+                          actualEnd: undefined,
+                        },
+                      })
+                    }
+                  >
+                    <Copy />
+                    Duplicate task
+                  </button>
+                )}
                 <button
                   disabled={busy}
                   onClick={() =>
@@ -440,7 +448,7 @@ export function Panels(props: Props) {
                 Type
                 <select
                   value={t.group ? 'group' : t.duration ? 'task' : 'milestone'}
-                  disabled={!!t.group && p.tasks.some((x) => x.parent === t.id)}
+                  disabled={sectionMode || (!!t.group && p.tasks.some((x) => x.parent === t.id))}
                   onChange={(e) =>
                     change({
                       group: e.target.value === 'group',
@@ -457,6 +465,7 @@ export function Panels(props: Props) {
               <label>
                 Parent group
                 <select
+                  disabled={sectionMode}
                   value={t.parent || ''}
                   onChange={(e) => change({ parent: e.target.value || undefined })}
                 >
@@ -683,7 +692,7 @@ export function Panels(props: Props) {
           controls(
             existing ? 'Save changes' : 'Create task',
             !t.name.trim(),
-            existing ? (
+            existing && !sectionMode ? (
               <button
                 type="button"
                 className="ag-danger"
@@ -763,14 +772,25 @@ export function Panels(props: Props) {
   else if (type === 'Project tools')
     body = (
       <div className="ag-form ag-menu">
-        {tools.map(([key, svg]) => (
-          <button key={key} onClick={() => open({ type: key })}>
-            {svg}
-            {key}
-            <span className="ag-space" />
-            <ChevronRight />
-          </button>
-        ))}
+        {sectionMode && (
+          <p>Open the full project to change its structure, calendar, markers or baselines.</p>
+        )}
+        {tools
+          .filter(
+            ([key]) =>
+              !sectionMode ||
+              !['Calendar & scheduling', 'Baselines', 'Timeline markers', 'Project templates'].includes(
+                key,
+              ),
+          )
+          .map(([key, svg]) => (
+            <button key={key} onClick={() => open({ type: key })}>
+              {svg}
+              {key}
+              <span className="ag-space" />
+              <ChevronRight />
+            </button>
+          ))}
         <button
           onClick={() => {
             set({ fold: v.fold.length ? [] : p.tasks.filter((x) => x.group).map((x) => x.id) })
@@ -976,7 +996,7 @@ export function Panels(props: Props) {
         {marks
           ? p.markers.map((m, i) => (
               <div className="ag-line" key={i}>
-                {m.name} · {iso(m.day)}
+                {m.name} · {iso(m.day)} {m.end !== undefined && '– ' + iso(m.end)}
                 <span className="ag-space" />
                 {!readOnly && (
                   <button
@@ -1015,7 +1035,12 @@ export function Panels(props: Props) {
               {marks ? 'Marker' : 'Baseline'} name
               <input data-initial value={title} maxLength={80} onChange={(e) => name(e.target.value)} />
             </label>
-            {marks && <DateBox title="Date" value={date} set={pick} />}
+            {marks && (
+              <div className="ag-pair">
+                <DateBox title="Date" value={date} set={pick} />
+                <DateBox title="Through (optional)" value={rangeEnd} set={setRangeEnd} />
+              </div>
+            )}
             <button
               className="ag-primary"
               disabled={
@@ -1027,7 +1052,10 @@ export function Panels(props: Props) {
               onClick={async () => {
                 if (marks) {
                   if (
-                    await commit({ ...p, markers: [...p.markers, { name: title.trim(), day: date! }] })
+                    await commit({
+                      ...p,
+                      markers: [...p.markers, { name: title.trim(), day: date!, end: rangeEnd }],
+                    })
                   )
                     set({ showMarkers: true })
                 } else if (
@@ -1124,6 +1152,10 @@ export function Panels(props: Props) {
           ['Navigate rows', '↑ / ↓'],
           ['Open editor', 'Enter'],
           ['Rename', 'F2'],
+          ['Edit a cell', 'Double-click / F2'],
+          ['Select a range', 'Shift + arrows'],
+          ['Copy / paste', 'Ctrl + C / V'],
+          ['Fill down', 'Ctrl + D'],
           ['Select row', 'Space'],
           ['Enter timeline', '→'],
           ['Return to grid', 'Ctrl + ←'],
@@ -1210,7 +1242,11 @@ export function Panels(props: Props) {
                       actualEnd: undefined,
                     })),
                     baselines: [],
-                    markers: config.markers.map((m) => ({ ...m, day: m.day + delta })),
+                    markers: config.markers.map((m) => ({
+                      ...m,
+                      day: m.day + delta,
+                      end: shift(m.end),
+                    })),
                   })
                 }}
               >
@@ -1247,7 +1283,7 @@ export function Panels(props: Props) {
             ))}
           </>
         )}
-        {!readOnly && (
+        {!sectionMode && !readOnly && (
           <>
             <label>
               Import CSV or Excel

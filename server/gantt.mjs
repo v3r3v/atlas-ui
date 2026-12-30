@@ -14,7 +14,8 @@ function valid(layout) {
       new Set(layout.columns).size === layout.columns.length &&
       ['critical', 'compact', 'showMarkers', 'showLinks'].every((k) => typeof layout[k] === 'boolean') &&
       Number.isFinite(layout.zoom) &&
-      layout.zoom >= 0.5 &&
+      (layout.timelineOnly === undefined || typeof layout.timelineOnly === 'boolean') &&
+      layout.zoom >= 0.05 &&
       layout.zoom <= 2.5 &&
       Number.isFinite(layout.grid) &&
       layout.grid >= 100 &&
@@ -31,22 +32,93 @@ function valid(layout) {
 const edit = (u) => u.role === 'admin' || u.role === 'editor'
 function verify(p) {
   try {
-    schedule(p)
+    return schedule(p)
   } catch (e) {
     check(false, e.message || 'Invalid schedule', 400)
   }
+}
+// Connected components include complete groups and both ends of every dependency.
+// A section is independently schedulable. The full server plan still validates shared resources.
+function sections(tasks) {
+  const roots = new Map(tasks.map((t) => [t.id, t.id]))
+  function root(id) {
+    let k = id
+    while (roots.get(k) !== k) k = roots.get(k)
+    while (id !== k) {
+      const next = roots.get(id)
+      roots.set(id, k)
+      id = next
+    }
+    return k
+  }
+  for (const t of tasks) if (t.parent) roots.set(root(t.id), root(t.parent))
+  for (const t of tasks) for (const l of t.links || []) roots.set(root(t.id), root(l.from))
+  for (const id of roots.keys()) roots.set(id, root(id))
+  return roots
+}
+function stats(tasks, plan) {
+  const leaf = tasks.filter((t) => !t.group)
+  return {
+    count: leaf.length,
+    progress: leaf.reduce((n, t) => n + t.progress, 0),
+    first: plan.first,
+    last: plan.last,
+    overloaded: plan.overloaded,
+    conflicts: plan.conflicts,
+    critical: plan.critical,
+  }
+}
+// Optional upgrade for previously saved schedules. Write only derived metadata and
+// recheck the revision under lock so a concurrent edit always takes precedence.
+export async function indexSchedules(db, team, region) {
+  const old = (
+    await request(db, [team, region]).query(
+      'SELECT projectId,revision,config FROM dbo.AtlasGanttProjects WHERE stats IS NULL AND team=@atlas0 AND region=@atlas1',
+    )
+  ).recordset
+  let indexed = 0
+  for (const { projectId, revision, config } of old) {
+    const tasks = (
+      await request(db, [projectId]).query(
+        'SELECT data FROM dbo.AtlasGanttTasks WHERE projectId=@atlas0 ORDER BY pos',
+      )
+    ).recordset.map((r) => JSON.parse(r.data))
+    const plan = verify({ ...JSON.parse(config), tasks })
+    const mapping = Array.from(sections(tasks), ([id, sectionKey]) => ({ id, sectionKey }))
+    const tx = db.transaction()
+    await tx.begin()
+    try {
+      const result = await request(tx, [
+        projectId,
+        revision,
+        JSON.stringify(stats(tasks, plan)),
+        JSON.stringify(mapping),
+      ]).query(`
+       UPDATE dbo.AtlasGanttProjects SET stats=@atlas2 WHERE projectId=@atlas0 AND revision=@atlas1 AND stats IS NULL;
+       IF @@ROWCOUNT=1
+         UPDATE r SET sectionKey=d.sectionKey FROM dbo.AtlasGanttTasks r
+         JOIN OPENJSON(@atlas3) WITH (id nvarchar(90) '$.id',sectionKey nvarchar(90) '$.sectionKey') d
+         ON r.taskId=d.id COLLATE Latin1_General_100_BIN2 WHERE r.projectId=@atlas0;`)
+      await tx.commit()
+      indexed += result.rowsAffected[0]
+    } catch (e) {
+      await tx.rollback().catch(() => {})
+      throw e
+    }
+  }
+  return indexed
 }
 const audit = async (tx, id, u, action, details) =>
   request(tx, [id, u.name, action, JSON.stringify(details)]).query(
     'INSERT dbo.AtlasGanttEvents(projectId,actor,action,details) VALUES(@atlas0,@atlas1,@atlas2,@atlas3)',
   )
-const sqlRows = `DECLARE @delta TABLE(taskId nvarchar(90) COLLATE Latin1_General_100_BIN2 PRIMARY KEY,pos int,data nvarchar(max));
- INSERT @delta SELECT taskId,pos,data FROM OPENJSON(@atlas1)
- WITH(taskId nvarchar(90) '$.task.id',pos int '$.position',data nvarchar(max) '$.task' AS JSON);
+const sqlRows = `DECLARE @delta TABLE(taskId nvarchar(90) COLLATE Latin1_General_100_BIN2 PRIMARY KEY,pos int,data nvarchar(max),sectionKey nvarchar(90));
+ INSERT @delta SELECT taskId,pos,data,sectionKey FROM OPENJSON(@atlas1)
+ WITH(taskId nvarchar(90) '$.task.id',pos int '$.position',data nvarchar(max) '$.task' AS JSON,sectionKey nvarchar(90) '$.sectionKey');
  DELETE r FROM dbo.AtlasGanttTasks r JOIN OPENJSON(@atlas2) WITH(id nvarchar(90) '$') d ON d.id COLLATE Latin1_General_100_BIN2=r.taskId WHERE r.projectId=@atlas0;
- UPDATE r SET pos=d.pos,data=d.data FROM dbo.AtlasGanttTasks r JOIN @delta d ON d.taskId=r.taskId WHERE r.projectId=@atlas0;
- INSERT dbo.AtlasGanttTasks(projectId,taskId,pos,data)
- SELECT @atlas0,d.taskId,d.pos,d.data FROM @delta d WHERE NOT EXISTS(SELECT 1 FROM dbo.AtlasGanttTasks r WHERE r.projectId=@atlas0 AND r.taskId=d.taskId);`
+ UPDATE r SET pos=d.pos,data=d.data,sectionKey=d.sectionKey FROM dbo.AtlasGanttTasks r JOIN @delta d ON d.taskId=r.taskId WHERE r.projectId=@atlas0;
+ INSERT dbo.AtlasGanttTasks(projectId,taskId,pos,data,sectionKey)
+ SELECT @atlas0,d.taskId,d.pos,d.data,d.sectionKey FROM @delta d WHERE NOT EXISTS(SELECT 1 FROM dbo.AtlasGanttTasks r WHERE r.projectId=@atlas0 AND r.taskId=d.taskId);`
 async function persist(tx, user, record, body) {
   check(edit(user), 'Editing requires an editor account', 403)
   const { config, upsert, removed, revision } = body
@@ -67,10 +139,63 @@ async function persist(tx, user, record, body) {
     'Invalid task batch',
   )
   const id = record?.projectId
+  // Pure metadata changes have no scheduling effects. Validate and write only touched rows.
+  if (
+    id &&
+    upsert.length > 0 &&
+    upsert.length <= 500 &&
+    !removed.length &&
+    record.stats &&
+    JSON.stringify(config) === record.config
+  ) {
+    const old = (
+      await request(tx, [id, JSON.stringify(upsert.map((u) => u.task.id))]).query(`
+      SELECT pos,data,sectionKey FROM dbo.AtlasGanttTasks r JOIN OPENJSON(@atlas1) WITH (id nvarchar(90) '$') d
+      ON r.taskId=d.id COLLATE Latin1_General_100_BIN2 WHERE r.projectId=@atlas0`)
+    ).recordset
+    const prev = new Map(old.map((r) => [JSON.parse(r.data).id, r]))
+    const metadata = ['name', 'fields', 'color', 'progress', 'actualStart']
+    if (
+      prev.size === upsert.length &&
+      upsert.every((u) => {
+        const row = prev.get(u.task.id)
+        if (!row || row.pos !== u.position || row.sectionKey == null) return false
+        const before = JSON.parse(row.data)
+        return [...new Set([...Object.keys(before), ...Object.keys(u.task)])].every(
+          (k) => metadata.includes(k) || JSON.stringify(before[k]) === JSON.stringify(u.task[k]),
+        )
+      })
+    ) {
+      verify({
+        ...config,
+        baselines: [],
+        markers: [],
+        tasks: upsert.map(({ task }) => ({ ...task, parent: undefined, links: [] })),
+      })
+      const summary = JSON.parse(record.stats)
+      const changes = upsert.map((u) => {
+        const row = prev.get(u.task.id),
+          before = JSON.parse(row.data)
+        if (!before.group) summary.progress += u.task.progress - before.progress
+        u.sectionKey = row.sectionKey
+        return { before, after: u.task }
+      })
+      await request(tx, [id, JSON.stringify(upsert), '[]']).query(sqlRows)
+      await request(tx, [id, JSON.stringify(summary)]).query(
+        'UPDATE dbo.AtlasGanttProjects SET revision=revision+1,stats=@atlas1 WHERE projectId=@atlas0',
+      )
+      await audit(tx, id, user, 'Schedule updated', {
+        revision: revision + 1,
+        changedTasks: changes.length,
+        changes: changes.slice(0, 25),
+      })
+      return { revision: revision + 1 }
+    }
+  }
   const previous = id
     ? (
         await request(tx, [id]).query(
-          'SELECT pos,data FROM dbo.AtlasGanttTasks WHERE projectId=@atlas0 ORDER BY pos',
+          'SELECT pos,data,sectionKey FROM dbo.AtlasGanttTasks WHERE projectId=@atlas0 ORDER BY pos',
         )
       ).recordset
     : []
@@ -100,17 +225,32 @@ async function persist(tx, user, record, body) {
     ordered.every((r, i) => i === r.position),
     'Inconsistent task order',
   )
-  verify({ ...config, tasks: ordered.map((r) => r.task) })
+  const tasks = ordered.map((r) => r.task)
+  const plan = verify({ ...config, tasks })
+  const buckets = sections(tasks)
+  const summary = JSON.stringify(stats(tasks, plan))
+  for (const u of upsert) u.sectionKey = buckets.get(u.task.id)
+  for (const r of previous) {
+    const t = JSON.parse(r.data)
+    if (!seen.has(t.id) && items.has(t.id) && buckets.get(t.id) !== r.sectionKey)
+      upsert.push({ ...items.get(t.id), sectionKey: buckets.get(t.id) })
+  }
   const text = JSON.stringify(config)
   let projectId = id
   if (!id) {
-    const inserted = await request(tx, [user.team, user.region, text]).query(
-      'INSERT dbo.AtlasGanttProjects(team,region,revision,config) OUTPUT inserted.projectId VALUES(@atlas0,@atlas1,1,@atlas2)',
+    const inserted = await request(tx, [
+      user.team,
+      user.region,
+      text,
+      body.projectKey ?? 'main',
+      summary,
+    ]).query(
+      'INSERT dbo.AtlasGanttProjects(team,region,revision,config,projectKey,stats) OUTPUT inserted.projectId VALUES(@atlas0,@atlas1,1,@atlas2,@atlas3,@atlas4)',
     )
     projectId = inserted.recordset[0].projectId
   } else {
-    const result = await request(tx, [id, revision, text]).query(
-      'UPDATE dbo.AtlasGanttProjects SET revision=revision+1, config=@atlas2 WHERE projectId=@atlas0 AND revision=@atlas1',
+    const result = await request(tx, [id, revision, text, summary]).query(
+      'UPDATE dbo.AtlasGanttProjects SET revision=revision+1, config=@atlas2,stats=@atlas3 WHERE projectId=@atlas0 AND revision=@atlas1',
     )
     check(result.rowsAffected[0] === 1, 'Refresh to resolve a concurrent change', 409)
   }
@@ -129,12 +269,23 @@ async function persist(tx, user, record, body) {
 }
 export async function gantt(user, path, body) {
   const db = await connect()
+  const projectKey = body.projectKey ?? 'main'
+  check(
+    typeof projectKey === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(projectKey),
+    'Invalid project key',
+  )
+  if (path === '/gantt/portfolio') {
+    const result = await request(db, [user.team, user.region]).query(
+      "SELECT projectKey,revision,JSON_VALUE(config,'$.name') AS name,stats FROM dbo.AtlasGanttProjects WHERE team=@atlas0 AND region=@atlas1 ORDER BY projectId",
+    )
+    return result.recordset.map((r) => ({ ...r, stats: r.stats ? JSON.parse(r.stats) : null }))
+  }
   const getProject = async (pool, lock = false) =>
     (
-      await request(pool, [user.team, user.region]).query(
-        'SELECT projectId,revision,config FROM dbo.AtlasGanttProjects ' +
+      await request(pool, [user.team, user.region, projectKey]).query(
+        'SELECT projectId,revision,config,stats FROM dbo.AtlasGanttProjects ' +
           (lock ? 'WITH(UPDLOCK,HOLDLOCK) ' : '') +
-          'WHERE team=@atlas0 AND region=@atlas1',
+          'WHERE team=@atlas0 AND region=@atlas1 AND projectKey=@atlas2',
       )
     ).recordset[0]
   if (path === '/gantt/save') {
@@ -154,11 +305,24 @@ export async function gantt(user, path, body) {
   check(rec, 'Create the team schedule first', 404)
   const id = rec.projectId
   if (path === '/gantt/open') return { revision: rec.revision, config: JSON.parse(rec.config) }
+  if (path === '/gantt/sections') {
+    check(body.revision === rec.revision, 'Refresh before opening a section', 409)
+    const result = await request(db, [id])
+      .query(`SELECT r.sectionKey, JSON_VALUE(r.data,'$.name') AS name,s.total
+      FROM (SELECT sectionKey,COUNT(*) AS total,MIN(pos) AS seq FROM dbo.AtlasGanttTasks
+      WHERE projectId=@atlas0 AND sectionKey IS NOT NULL GROUP BY sectionKey) s
+      JOIN dbo.AtlasGanttTasks r ON r.projectId=@atlas0 AND r.taskId=s.sectionKey ORDER BY s.seq`)
+    return result.recordset
+  }
   if (path === '/gantt/page') {
     check(Number.isInteger(body.offset) && body.offset >= 0 && body.offset <= 100000)
+    const section = body.section
+    check(section === undefined || (typeof section === 'string' && section.length <= 90))
     const rows = (
-      await request(db, [id, body.offset]).query(
-        'SELECT TOP(1000) data FROM dbo.AtlasGanttTasks WHERE projectId=@atlas0 AND pos>=@atlas1 ORDER BY pos',
+      await request(db, section ? [id, body.offset, section] : [id, body.offset]).query(
+        section
+          ? 'SELECT pos,data FROM dbo.AtlasGanttTasks WHERE projectId=@atlas0 AND sectionKey=@atlas2 ORDER BY pos OFFSET @atlas1 ROWS FETCH NEXT 1000 ROWS ONLY'
+          : 'SELECT TOP(1000) pos,data FROM dbo.AtlasGanttTasks WHERE projectId=@atlas0 AND pos>=@atlas1 ORDER BY pos',
       )
     ).recordset
     check(
@@ -166,7 +330,7 @@ export async function gantt(user, path, body) {
       'Project changed during loading. Refresh.',
       409,
     )
-    return { tasks: rows.map((x) => JSON.parse(x.data)) }
+    return { tasks: rows.map((x) => JSON.parse(x.data)), positions: rows.map((x) => x.pos) }
   }
   if (path === '/gantt/history') {
     check(user.audit, 'Administrator access required', 403)
