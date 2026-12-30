@@ -1,0 +1,28 @@
+{
+  "name": "@v3r3v/gantt",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./engine": "./dist/engine.js",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./style.css": "./dist/style.css"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node ../../scripts/css.mjs"
+  },
+  "peerDependencies": {
+    "react": ">=18.2.0 <20",
+    "react-dom": ">=18.2.0 <20"
+  },
+  "dependencies": {
+    "@v3r3v/core": "0.1.0",
+    "fflate": "0.8.2",
+    "lucide-react": "^1.96.0"
+  }
+}

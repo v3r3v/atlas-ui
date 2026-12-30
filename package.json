@@ -1,0 +1,35 @@
+{
+  "name": "atlas-ui",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "predev": "npm run library",
+    "dev": "node server/dev.mjs",
+    "start": "node server/serve.mjs",
+    "user": "node scripts/user.mjs",
+    "build": "npm run library && tsc --noEmit && vite build --outDir site",
+    "library": "npm run build --workspaces --if-present",
+    "test": "npm run library && node --test tests/*.test.mjs",
+    "check": "node tests/browser.mjs && node tests/columns.mjs && node tests/export.mjs && node tests/sheet.mjs",
+    "test:enterprise": "node tests/enterprise.mjs",
+    "check:gantt": "node tests/gantt-browser.mjs",
+    "benchmark": "node tests/benchmark.mjs",
+    "test:sql": "node tests/sql.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^5.2.5",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "mssql": "^12.8.9",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.6.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.6",
+    "msnodesqlv8": "^6.3.1"
+  }
+}

@@ -1,0 +1,18 @@
+:root {
+  --aui-accent: #08775d;
+  --aui-surface: #fff;
+  --aui-line: #dfe4e7;
+  --aui-fg: #192328;
+  --aui-soft: #f4f6f8;
+  --aui-muted: #627078;
+  --aui-active: #e7f6f0;
+}
+[data-theme='dark'] {
+  --aui-accent: #61d6b1;
+  --aui-surface: #191f24;
+  --aui-line: #303b43;
+  --aui-fg: #e9eef0;
+  --aui-soft: #232c33;
+  --aui-muted: #a2b2be;
+  --aui-active: #173c36;
+}
