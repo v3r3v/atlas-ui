@@ -1,6 +1,7 @@
 {
   "name": "@v3r3v/gantt",
   "version": "0.1.0",
+  "license": "MIT",
   "type": "module",
   "files": [
     "dist"
